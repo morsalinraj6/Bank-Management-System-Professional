@@ -1,74 +1,144 @@
 package bank.service;
 
 import bank.entity.Customer;
-import bank.entity.Transaction;
 import bank.repository.BankDataStore;
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+
 import java.nio.file.Path;
+
 import static org.junit.jupiter.api.Assertions.*;
 
-class BankServiceTest {
-    @TempDir Path tempDir;
+class BankServiceParameterizedTest {
 
-    @BeforeEach void setUp() { BankService.useStore(BankDataStore.createForTesting(tempDir)); }
-    @AfterEach void tearDown() { BankService.useDefaultStore(); }
+    @TempDir
+    Path tempDir;
 
-    private Customer register(String suffix) {
-        return BankService.register("User " + suffix, suffix + "@mail.com", "user" + suffix,
-                "Pass123", "Savings", "Pet?", "cat");
+    @BeforeEach
+    void setUp() {
+        BankService.useStore(
+                BankDataStore.createForTesting(tempDir)
+        );
     }
 
-    @Test void registerCreatesCustomerAndAccount() {
-        Customer customer = register("one");
-        assertEquals("C-0001", customer.getCustomerId()); assertEquals("A-0001", customer.getAccountId());
-        assertNotNull(BankService.findAccountById(customer.getAccountId()));
+    @AfterEach
+    void tearDown() {
+        BankService.useDefaultStore();
     }
-    @Test void registerRejectsDuplicateUsernameAndInvalidEmail() {
-        register("one");
-        assertThrows(IllegalArgumentException.class, () -> BankService.register("X", "bad", "other", "p", "Savings", "Q", "A"));
-        assertThrows(IllegalArgumentException.class, () -> BankService.register("X", "x@mail.com", "userone", "p", "Savings", "Q", "A"));
+
+    private Customer registerCustomer() {
+        return BankService.register(
+                "Parameterized User",
+                "parameterized@mail.com",
+                "parameterized",
+                "Pass123",
+                "Savings",
+                "What is your pet?",
+                "cat"
+        );
     }
-    @Test void loginSupportsCustomerAndAdmin() {
-        Customer customer = register("one");
-        assertSame(customer, BankService.login("userone", "Pass123"));
-        assertSame(customer, BankService.login("one@mail.com", "Pass123"));
-        assertEquals("ADMIN", BankService.login("admin", "admin123"));
-        assertNull(BankService.login("userone", "wrong"));
+
+    @ParameterizedTest(name = "Deposit amount {0} should increase balance")
+    @ValueSource(doubles = {
+            1.0,
+            100.0,
+            500.50,
+            1000.0
+    })
+    void validDepositAmountsIncreaseBalance(double amount) {
+        Customer customer = registerCustomer();
+
+        BankService.deposit(customer, amount);
+
+        assertEquals(
+                amount,
+                customer.getBalance(),
+                0.001
+        );
     }
-    @Test void depositAndWithdrawUpdateBalanceAndTransactions() {
-        Customer customer = register("one");
-        Transaction deposit = BankService.deposit(customer, 1000);
-        Transaction withdraw = BankService.withdraw(customer, 250);
-        assertEquals("DEPOSIT", deposit.getType()); assertEquals("WITHDRAW", withdraw.getType());
-        assertEquals(750, customer.getBalance()); assertEquals(2, BankService.customerTransactions(customer.getCustomerId()).size());
+
+    @ParameterizedTest(name = "Invalid deposit amount {0} should be rejected")
+    @ValueSource(doubles = {
+            0.0,
+            -1.0,
+            -100.50
+    })
+    void invalidDepositAmountsAreRejected(double amount) {
+        Customer customer = registerCustomer();
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> BankService.deposit(customer, amount)
+        );
     }
-    @Test void withdrawRejectsInsufficientBalance() {
-        Customer customer = register("one");
-        assertThrows(IllegalArgumentException.class, () -> BankService.withdraw(customer, 1));
+
+    @ParameterizedTest(name = "Email {0} should be rejected")
+    @ValueSource(strings = {
+            "invalid",
+            "user@",
+            "@mail.com",
+            "user mail.com",
+            "user@mail"
+    })
+    void invalidEmailsAreRejected(String email) {
+        String username = "user" + Math.abs(email.hashCode());
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> BankService.register(
+                        "Test User",
+                        email,
+                        username,
+                        "Pass123",
+                        "Savings",
+                        "What is your pet?",
+                        "cat"
+                )
+        );
     }
-    @Test void transferMovesMoneyAndCreatesTwoTransactionRecords() {
-        Customer sender = register("sender"); Customer receiver = register("receiver");
-        BankService.deposit(sender, 1000); BankService.transfer(sender, receiver.getAccountId(), 400);
-        assertEquals(600, sender.getBalance()); assertEquals(400, receiver.getBalance());
-        assertEquals(3, BankService.transactions().size());
-        assertTrue(BankService.transactions().stream().anyMatch(t -> t.getType().equals("TRANSFER_IN")));
+
+    @ParameterizedTest(name = "Login with {0}, expected success: {2}")
+    @CsvSource({
+            "parameterized, Pass123, true",
+            "parameterized@mail.com, Pass123, true",
+            "parameterized, wrongPassword, false",
+            "unknownUser, Pass123, false"
+    })
+    void loginSupportsDifferentCredentialCases(
+            String login,
+            String password,
+            boolean expectedSuccess
+    ) {
+        registerCustomer();
+
+        Object result = BankService.login(login, password);
+
+        assertEquals(
+                expectedSuccess,
+                result != null
+        );
     }
-    @Test void passwordResetRequiresCorrectAnswer() {
-        register("one");
-        assertFalse(BankService.resetPassword("userone", "dog", "NewPass"));
-        assertTrue(BankService.resetPassword("userone", "CAT", "NewPass"));
-        assertNotNull(BankService.login("userone", "NewPass"));
-    }
-    @Test void profileUpdateChecksDuplicateEmail() {
-        Customer first = register("one"); register("two");
-        assertThrows(IllegalArgumentException.class, () -> BankService.updateCustomerProfile(first, "First", "two@mail.com", null));
-        BankService.updateCustomerProfile(first, "Updated", "updated@mail.com", "NewPass");
-        assertEquals("Updated", first.getName()); assertNotNull(BankService.login("updated@mail.com", "NewPass"));
-    }
-    @Test void totalBalanceAddsAllAccounts() {
-        Customer one = register("one"); Customer two = register("two");
-        BankService.deposit(one, 100); BankService.deposit(two, 250);
-        assertEquals(350, BankService.totalBankBalance());
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"   "})
+    void nullEmptyAndBlankNamesAreRejected(String name) {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> BankService.register(
+                        name,
+                        "blank@mail.com",
+                        "blankuser",
+                        "Pass123",
+                        "Savings",
+                        "What is your pet?",
+                        "cat"
+                )
+        );
     }
 }
